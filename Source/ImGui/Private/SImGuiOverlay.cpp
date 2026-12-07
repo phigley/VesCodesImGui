@@ -1,5 +1,7 @@
 ﻿#include "SImGuiOverlay.h"
 
+#ifndef IMGUI_DISABLE
+
 #include <Framework/Application/SlateApplication.h>
 
 #include "ImGuiContext.h"
@@ -448,7 +450,7 @@ FReply SImGuiOverlay::OnKeyChar(const FGeometry& MyGeometry, const FCharacterEve
 
 	ImGuiIO& IO = ImGui::GetIO();
 
-	IO.AddInputCharacter(CharCast<ANSICHAR>(Event.GetCharacter()));
+	IO.AddInputCharacter(Event.GetCharacter());
 
 	return IO.WantTextInput ? FReply::Handled() : FReply::Unhandled();
 }
@@ -462,3 +464,5 @@ void SImGuiOverlay::SetDrawData(const ImDrawData* InDrawData)
 {
 	DrawData = FImGuiDrawData(InDrawData);
 }
+
+#endif // #ifndef IMGUI_DISABLE
