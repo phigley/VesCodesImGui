@@ -19,6 +19,10 @@
 #include <Textures/SlateUpdatableTexture.h>
 #endif
 
+#if WITH_EDITOR
+#include <Engine/Engine.h>
+#endif
+
 THIRD_PARTY_INCLUDES_START
 #include <imgui.h>
 #include <imgui_internal.h>
@@ -67,15 +71,17 @@ static void ImGui_CreateWindow(ImGuiViewport* Viewport)
 	FImGuiViewportData* ViewportData = FImGuiViewportData::GetOrCreate(Viewport);
 	if (ViewportData)
 	{
+		const TSharedPtr<FImGuiContext> Context = FImGuiContext::Get(ImGui::GetCurrentContext());
 		const FImGuiViewportData* MainViewportData = FImGuiViewportData::GetOrCreate(ImGui::GetMainViewport());
 		const TSharedPtr<SWindow> ParentWindow = MainViewportData ? MainViewportData->Window.Pin() : nullptr;
 
 		const TSharedRef<SWindow> Window =
 			SAssignNew(ViewportData->Window, SImGuiWindow)
 			.Viewport(Viewport)
+			.Context(Context)
 			[
 				SAssignNew(ViewportData->Overlay, SImGuiOverlay)
-				.Context(FImGuiContext::Get(ImGui::GetCurrentContext()))
+				.Context(Context)
 				.HandleInput(false)
 			];
 
@@ -141,13 +147,19 @@ static void ImGui_SetWindowPos(ImGuiViewport* Viewport, ImVec2 Pos)
 
 static ImVec2 ImGui_GetWindowPos(ImGuiViewport* Viewport)
 {
-	const FImGuiViewportData* ViewportData = FImGuiViewportData::GetOrCreate(Viewport);
+	FImGuiViewportData* ViewportData = FImGuiViewportData::GetOrCreate(Viewport);
 	if (ViewportData)
 	{
 		if (const TSharedPtr<SImGuiOverlay> Overlay = ViewportData->Overlay.Pin())
 		{
-			return Overlay->GetTickSpaceGeometry().GetAbsolutePosition();
+			ViewportData->CachedOverlayPos = Overlay->GetTickSpaceGeometry().GetAbsolutePosition();
 		}
+
+		// The overlay is destroyed with the game viewport before the context dies: falling back to
+		// the last valid geometry prevents the main viewport from collapsing to zero, which would
+		// translate every hosted window into screen-origin space right before the settings are saved.
+
+		return ViewportData->CachedOverlayPos;
 	}
 
 	return FVector2f::ZeroVector;
@@ -167,13 +179,16 @@ static void ImGui_SetWindowSize(ImGuiViewport* Viewport, ImVec2 Size)
 
 static ImVec2 ImGui_GetWindowSize(ImGuiViewport* Viewport)
 {
-	const FImGuiViewportData* ViewportData = FImGuiViewportData::GetOrCreate(Viewport);
+	FImGuiViewportData* ViewportData = FImGuiViewportData::GetOrCreate(Viewport);
 	if (ViewportData)
 	{
 		if (const TSharedPtr<SImGuiOverlay> Overlay = ViewportData->Overlay.Pin())
 		{
-			return Overlay->GetTickSpaceGeometry().GetAbsoluteSize();
+			ViewportData->CachedOverlaySize = Overlay->GetTickSpaceGeometry().GetAbsoluteSize();
 		}
+
+		// The same last valid geometry fallback as in ImGui_GetWindowPos(), for the size.
+		return ViewportData->CachedOverlaySize;
 	}
 
 	return FVector2f::ZeroVector;
@@ -343,13 +358,31 @@ void FImGuiContext::Initialize()
 	IO.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
 
 #if UE_VERSION_OLDER_THAN(5, 5, 0)
-	const int32 PieSessionId = GPlayInEditorID;
+	int32 PieSessionId = GPlayInEditorID;
 #else
-	const int32 PieSessionId = UE::GetPlayInEditorID();
+	int32 PieSessionId = UE::GetPlayInEditorID();
 #endif
 
+#if WITH_EDITOR
+	// The global ID is not reliably reset after map loading and is temporarily overridden by engine
+	// scopes, so only a live PIE world context counts as a PIE session; otherwise this is the editor.
+
+	if (PieSessionId >= 0)
+	{
+		const FWorldContext* WorldContext = GEngine->GetWorldContextFromPIEInstance(PieSessionId);
+		if (!WorldContext || !IsValid(WorldContext->World()) || !WorldContext->World()->IsPlayInEditor())
+		{
+			PieSessionId = INDEX_NONE;
+		}
+	}
+
+	// Ensure each PIE session, and the editor itself, has a uniquely identifiable context
+	const FString ContextName = GIsEditor && PieSessionId == INDEX_NONE ? TEXT("ImGui_Editor") : PieSessionId > 0 ? FString::Printf(TEXT("ImGui_%d"), PieSessionId) : TEXT("ImGui");
+#else
 	// Ensure each PIE session has a uniquely identifiable context
 	const FString ContextName = (PieSessionId > 0 ? FString::Printf(TEXT("ImGui_%d"), PieSessionId) : TEXT("ImGui"));
+#endif
+
 	FPlatformString::Convert(reinterpret_cast<UTF8CHAR*>(Context->ContextName), UE_ARRAY_COUNT(Context->ContextName), *ContextName, ContextName.Len() + 1);
 
 	const FString IniFilename = FPaths::GeneratedConfigDir() / FPlatformProperties::PlatformName() / ContextName + TEXT(".ini");
@@ -406,13 +439,17 @@ void FImGuiContext::Initialize()
 	// Ensure main viewport data is created ahead of time
 	FImGuiViewportData::GetOrCreate(ImGui::GetMainViewport());
 
-	FCoreDelegates::OnBeginFrame.AddSP(this, &FImGuiContext::BeginFrame);
+	// FCoreDelegates::OnBeginFrame fires before the engine processes input, causing a one-frame
+	// input delay. Calling FImGuiContext::BeginFrame() during FCoreDelegates::OnSamplingInput
+	// instead ensures the input is fresh, improving UI responsiveness.
+
+	FCoreDelegates::OnSamplingInput.AddSP(this, &FImGuiContext::BeginFrame);
 	FCoreDelegates::OnEndFrame.AddSP(this, &FImGuiContext::EndFrame);
 }
 
 FImGuiContext::~FImGuiContext()
 {
-	FCoreDelegates::OnBeginFrame.RemoveAll(this);
+	FCoreDelegates::OnSamplingInput.RemoveAll(this);
 	FCoreDelegates::OnEndFrame.RemoveAll(this);
 
 	if (FSlateApplication::IsInitialized())
@@ -460,7 +497,7 @@ FImGuiContext::~FImGuiContext()
 }
 
 #if WITH_NETIMGUI
-bool FImGuiContext::Listen(uint16 Port)
+bool FImGuiContext::Listen(uint32 Port)
 {
 	ImGui::FScopedContext ScopedContext(AsShared());
 
@@ -478,13 +515,10 @@ bool FImGuiContext::Listen(uint16 Port)
 		ClientName << " (" << PieSessionId << ")";
 	}
 
-	NetImgui::ConnectFromApp(ClientName.ToString(), Port);
-	bIsRemote = true;
-
-	return true;
+	return NetImgui::ConnectFromApp(ClientName.ToString(), Port);
 }
 
-bool FImGuiContext::Connect(const FString& Host, int16 Port)
+bool FImGuiContext::Connect(const FString& Host, uint32 Port)
 {
 	ImGui::FScopedContext ScopedContext(AsShared());
 
@@ -502,19 +536,12 @@ bool FImGuiContext::Connect(const FString& Host, int16 Port)
 		ClientName << " (" << PieSessionId << ")";
 	}
 
-	NetImgui::ConnectToApp(ClientName.ToString(), TCHAR_TO_ANSI(*Host), Port);
-	bIsRemote = true;
-
-	return true;
+	return NetImgui::ConnectToApp(ClientName.ToString(), TCHAR_TO_ANSI(*Host), Port);
 }
 
 void FImGuiContext::Disconnect()
 {
-	if (bIsRemote)
-	{
-		NetImgui::Disconnect();
-		bIsRemote = false;
-	}
+	NetImgui::Disconnect();
 }
 #endif
 
@@ -529,6 +556,31 @@ FImGuiContext::operator ImPlotContext*() const
 	return PlotContext;
 }
 #endif
+
+ImGuiMouseCursor FImGuiContext::GetLastMouseCursor() const
+{
+	return LastMouseCursor;
+}
+
+bool FImGuiContext::IsMouseInputEnabled() const
+{
+	return bMouseInputEnabled;
+}
+
+void FImGuiContext::SetMouseInputEnabled(const bool bEnabled)
+{
+	bMouseInputEnabled = bEnabled;
+}
+
+bool FImGuiContext::IsTouchInputEnabled() const
+{
+	return bTouchInputEnabled;
+}
+
+void FImGuiContext::SetTouchInputEnabled(const bool bEnabled)
+{
+	bTouchInputEnabled = bEnabled;
+}
 
 void FImGuiContext::OnDisplayMetricsChanged(const FDisplayMetrics& DisplayMetrics)
 {
@@ -686,13 +738,6 @@ void FImGuiContext::BeginFrame()
 		return;
 	}
 
-#if WITH_NETIMGUI
-	if (bIsRemote && !NetImgui::IsConnected())
-	{
-		return;
-	}
-#endif
-
 	ImGui::FScopedContext ScopedContext(AsShared());
 
 	ImGuiIO& IO = ImGui::GetIO();
@@ -700,10 +745,19 @@ void FImGuiContext::BeginFrame()
 	IO.DeltaTime = FApp::GetDeltaTime();
 	IO.DisplaySize = ImGui_GetWindowSize(ImGui::GetMainViewport());
 
-	ImGui::NewFrame();
+	// Skip rendering while DisplaySize is invalid (i.e. SImGuiOverlay has no valid geometry yet), because
+	// restoring windows from the .ini would then place them at wrong absolute positions. This only applies to
+	// the first frame; otherwise SImGuiWindow left behind after PIE ends would remain alive forever.
+	// Headless applications such as dedicated servers have no overlay at all and stay at a zero DisplaySize;
+	// there the size comes from NetImgui remote sessions instead, so frames must always run.
+
+	if (Context->FrameCount > 0 || (IO.DisplaySize.x > 0.0f && IO.DisplaySize.y > 0.0f) || !FSlateApplication::IsInitialized())
+	{
+		ImGui::NewFrame();
+	}
 }
 
-void FImGuiContext::EndFrame()
+void FImGuiContext::Render()
 {
 	if (!Context->WithinFrameScope)
 	{
@@ -712,8 +766,9 @@ void FImGuiContext::EndFrame()
 
 	ImGui::FScopedContext ScopedContext(AsShared());
 
+	LastMouseCursor = ImGui::GetMouseCursor();
+
 	ImGui::Render();
-	ImGui::UpdatePlatformWindows();
 
 	for (ImTextureData* TextureData : ImGui::GetPlatformIO().Textures)
 	{
@@ -731,12 +786,38 @@ void FImGuiContext::EndFrame()
 		}
 	}
 
-#if WITH_NETIMGUI
-	if (!bIsRemote)
-#endif
+	ImGui_RenderWindow(ImGui::GetMainViewport(), nullptr);
+	ImGui::RenderPlatformWindowsDefault();
+}
+
+void FImGuiContext::EndFrame()
+{
+	ImGui::FScopedContext ScopedContext(AsShared());
+
+	// The overlay may not have rendered this frame, for example when its window is
+	// minimized, so make sure the frame is ended before updating the platform windows
+
+	if (Context->WithinFrameScope)
 	{
-		ImGui_RenderWindow(ImGui::GetMainViewport(), nullptr);
-		ImGui::RenderPlatformWindowsDefault();
+		Render();
+	}
+
+	// ImGui::UpdatePlatformWindows() must run exactly once per ended frame: skip when no frame has
+	// run yet (a fresh context starts with the end markers behind FrameCount) and when it already
+	// ran for the current frame count (OnEndFrame can fire without a preceding NewFrame while the
+	// application is shutting down), both of which ImGui::UpdatePlatformWindows() asserts on
+
+	if (Context->FrameCountEnded != Context->FrameCount || Context->FrameCountPlatformEnded >= Context->FrameCount)
+	{
+		return;
+	}
+
+	// Updating platform windows creates, resizes, and shows OS windows, which pumps Win32 messages that can re-enter the
+	// draw pass while the draw buffer is locked, so this must run outside a Slate draw pass, from FCoreDelegates::OnEndFrame
+
+	if (ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_ViewportsEnable)
+	{
+		ImGui::UpdatePlatformWindows();
 	}
 }
 
