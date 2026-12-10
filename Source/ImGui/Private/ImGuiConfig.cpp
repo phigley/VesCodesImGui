@@ -1,8 +1,12 @@
 #include "ImGuiConfig.h"
 
+#ifndef IMGUI_DISABLE
+
 #include <InputCoreTypes.h>
 #include <Framework/Commands/InputChord.h>
+#include <GenericPlatform/ICursor.h>
 #include <HAL/PlatformFileManager.h>
+#include <Misc/Paths.h>
 
 #if WITH_ENGINE
 #include <Engine/Texture2D.h>
@@ -61,7 +65,20 @@ ImFileHandle ImFileOpen(const char* FileName, const char* Mode)
 
 	if (bWrite || bAppend || bExtended)
 	{
-		return PlatformFile.OpenWrite(UTF8_TO_TCHAR(FileName), bAppend, bExtended);
+		const FString FilePath = UTF8_TO_TCHAR(FileName);
+
+		if (bWrite || bAppend)
+		{
+			const FString Directory = FPaths::GetPath(FilePath);
+			if (!Directory.IsEmpty())
+			{
+				// IPlatformFile::OpenWrite() does not create missing parent directories, and it fails if the
+				// directory does not exist, so we create the directory explicitly before opening the file.
+				PlatformFile.CreateDirectoryTree(*Directory);
+			}
+		}
+
+		return PlatformFile.OpenWrite(*FilePath, bAppend, bExtended);
 	}
 
 	if (bRead)
@@ -495,3 +512,68 @@ FInputChord ImGui::ConvertKeyChord(const ImGuiKeyChord Chord)
 
 	return Result;
 }
+
+EMouseCursor::Type ImGui::ConvertMouseCursor(const ImGuiMouseCursor Cursor)
+{
+	switch (Cursor)
+	{
+		case ImGuiMouseCursor_None:
+			return EMouseCursor::None;
+
+		case ImGuiMouseCursor_Arrow:
+			return EMouseCursor::Default;
+
+		case ImGuiMouseCursor_TextInput:
+			return EMouseCursor::TextEditBeam;
+
+		case ImGuiMouseCursor_ResizeAll:
+			return EMouseCursor::CardinalCross;
+
+		case ImGuiMouseCursor_ResizeNS:
+			return EMouseCursor::ResizeUpDown;
+
+		case ImGuiMouseCursor_ResizeEW:
+			return EMouseCursor::ResizeLeftRight;
+
+		case ImGuiMouseCursor_ResizeNESW:
+			return EMouseCursor::ResizeSouthWest;
+
+		case ImGuiMouseCursor_ResizeNWSE:
+			return EMouseCursor::ResizeSouthEast;
+
+		case ImGuiMouseCursor_Hand:
+			return EMouseCursor::Hand;
+
+		case ImGuiMouseCursor_Wait:
+		case ImGuiMouseCursor_Progress:
+			return EMouseCursor::Default;
+
+		case ImGuiMouseCursor_NotAllowed:
+			return EMouseCursor::SlashedCircle;
+
+		default:
+			return EMouseCursor::Default;
+	}
+}
+
+ImGuiMouseButton ImGui::ConvertMouseButton(const FKey& Key)
+{
+	if (Key == EKeys::LeftMouseButton)
+	{
+		return ImGuiMouseButton_Left;
+	}
+
+	if (Key == EKeys::RightMouseButton)
+	{
+		return ImGuiMouseButton_Right;
+	}
+
+	if (Key == EKeys::MiddleMouseButton)
+	{
+		return ImGuiMouseButton_Middle;
+	}
+
+	return -1;
+}
+
+#endif // #ifndef IMGUI_DISABLE

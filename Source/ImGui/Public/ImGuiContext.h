@@ -1,5 +1,7 @@
 #pragma once
 
+#ifndef IMGUI_DISABLE
+
 #include <Templates/SharedPointer.h>
 
 #if WITH_ENGINE
@@ -9,12 +11,14 @@
 
 class SWindow;
 class SImGuiOverlay;
+class SViewport;
 struct FDisplayMetrics;
 struct FSlateBrush;
 struct ImGuiContext;
 struct ImGuiViewport;
 struct ImPlotContext;
 struct ImTextureData;
+typedef int ImGuiMouseCursor;
 
 struct IMGUI_API FImGuiViewportData
 {
@@ -23,6 +27,10 @@ struct IMGUI_API FImGuiViewportData
 
 	TWeakPtr<SWindow> Window = nullptr;
 	TWeakPtr<SImGuiOverlay> Overlay = nullptr;
+	TWeakPtr<SViewport> Viewport = nullptr;
+
+	FVector2f CachedOverlayPos = FVector2f::ZeroVector;
+	FVector2f CachedOverlaySize = FVector2f::ZeroVector;
 };
 
 class IMGUI_API FImGuiContext : public TSharedFromThis<FImGuiContext>
@@ -39,15 +47,18 @@ public:
 	/// Begins a new frame
 	void BeginFrame();
 
-	/// Ends the current frame
+	/// Renders the current frame's UI for display in Slate
+	void Render();
+
+	/// Ends the frame and updates platform windows
 	void EndFrame();
 
 #if WITH_NETIMGUI
 	/// Listens for remote connections
-	bool Listen(uint16 Port);
+	bool Listen(uint32 Port);
 
 	/// Connects to a remote host
-	bool Connect(const FString& Host, int16 Port);
+	bool Connect(const FString& Host, uint32 Port);
 
 	/// Closes all remote connections
 	void Disconnect();
@@ -60,6 +71,20 @@ public:
 	/// Access to the underlying ImPlot context
 	operator ImPlotContext*() const;
 #endif
+
+	ImGuiMouseCursor GetLastMouseCursor() const;
+
+	/// Returns whether the Slate backend accepts hardware mouse input for this context.
+	bool IsMouseInputEnabled() const;
+
+	/// Enables or disables hardware mouse input without changing touchscreen input.
+	void SetMouseInputEnabled(bool bEnabled);
+
+	/// Returns whether the Slate backend accepts touchscreen input for this context.
+	bool IsTouchInputEnabled() const;
+
+	/// Enables or disables touchscreen input without changing hardware mouse input.
+	void SetTouchInputEnabled(bool bEnabled);
 
 private:
 	void Initialize();
@@ -80,10 +105,6 @@ private:
 	char LogFilenameUtf8[1024] = {};
 	TArray<char> ClipboardBuffer;
 
-#if WITH_NETIMGUI
-	bool bIsRemote = false;
-#endif
-
 #if WITH_ENGINE
 	using FTextureRef = TStrongObjectPtr<UTexture>;
 #else
@@ -91,4 +112,10 @@ private:
 #endif
 
 	TArray<FTextureRef> Textures;
+
+	ImGuiMouseCursor LastMouseCursor = 0;
+	uint8 bMouseInputEnabled : 1 = true;
+	uint8 bTouchInputEnabled : 1 = true;
 };
+
+#endif // #ifndef IMGUI_DISABLE

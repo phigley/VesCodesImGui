@@ -1,5 +1,7 @@
 ﻿#include "ImGuiModule.h"
 
+#ifndef IMGUI_DISABLE
+
 #include <Widgets/SWindow.h>
 
 #if WITH_ENGINE
@@ -86,22 +88,20 @@ TSharedPtr<FImGuiContext> FImGuiModule::FindOrCreateSessionContext(const int32 P
 			uint16 Port = bShouldConnect ? 8888 : 8889;
 			const bool bShouldListen = FParse::Value(FCommandLine::Get(), TEXT("-ImGuiPort="), Port) && Port != 0;
 
-			if (!bShouldConnect)
+			if (bShouldConnect)
+			{
+				Context->Connect(Host, Port);
+			}
+			else if (bShouldListen)
 			{
 				// Bind consecutive listen ports for PIE sessions
 				Port += PieSessionId + 1;
-			}
 
-			if ((bShouldConnect && !Context->Connect(Host, Port)) || (bShouldListen && !Context->Listen(Port)))
-			{
-				Context.Reset();
-				Context = nullptr;
+				Context->Listen(Port);
 			}
-			else
 #endif
-			{
-				SessionContexts.Add(PieSessionId, Context);
-			}
+
+			SessionContexts.Add(PieSessionId, Context);
 		}
 	}
 
@@ -149,6 +149,7 @@ void FImGuiModule::OnViewportCreated() const
 
 		ViewportData->Window = GameViewport->GetWindow();
 		ViewportData->Overlay = Overlay;
+		ViewportData->Viewport = GameViewport->GetGameViewportWidget();
 
 		GameViewport->AddViewportWidgetContent(Overlay, TNumericLimits<int32>::Max());
 	}
@@ -194,6 +195,7 @@ TSharedPtr<FImGuiContext> FImGuiModule::CreateViewportContext(UGameViewportClien
 
 		ViewportData->Window = GameViewport->GetWindow();
 		ViewportData->Overlay = Overlay;
+		ViewportData->Viewport = GameViewport->GetGameViewportWidget();
 
 		GameViewport->AddViewportWidgetContent(Overlay, TNumericLimits<int32>::Max());
 	}
@@ -205,3 +207,11 @@ TSharedPtr<FImGuiContext> FImGuiModule::CreateViewportContext(UGameViewportClien
 }
 
 IMPLEMENT_MODULE(FImGuiModule, ImGui);
+
+#else // #ifndef IMGUI_DISABLE
+
+#include <Modules/ModuleManager.h>
+
+IMPLEMENT_MODULE(FDefaultModuleImpl, ImGui);
+
+#endif // #ifndef IMGUI_DISABLE

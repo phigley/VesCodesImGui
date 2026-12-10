@@ -1,5 +1,7 @@
 ﻿#pragma once
 
+#ifndef IMGUI_DISABLE
+
 #include <Math/Color.h>
 #include <Math/IntPoint.h>
 #include <Math/IntVector.h>
@@ -14,9 +16,16 @@ struct FInputChord;
 struct FKey;
 struct FSlateBrush;
 enum ImGuiKey : int;
+typedef int ImGuiMouseButton;
 typedef int ImGuiKeyChord;
+typedef int ImGuiMouseCursor;
 struct ImGuiContext;
 struct ImPlotContext;
+
+namespace EMouseCursor
+{
+	enum Type : int;
+}
 
 #define IM_ASSERT(Expr) ensure(Expr)
 
@@ -123,7 +132,15 @@ namespace ImGui
 
 	/// Converts from ImGui to UE key chord
 	IMGUI_API FInputChord ConvertKeyChord(const ImGuiKeyChord Chord);
+
+	/// Converts from UE to ImGui mouse button
+    IMGUI_API ImGuiMouseButton ConvertMouseButton(const FKey& Key);
+
+	/// Converts from ImGui to UE mouse cursor
+	IMGUI_API EMouseCursor::Type ConvertMouseCursor(const ImGuiMouseCursor Cursor);
 }
 
 #define IMGUI_INCLUDE_IMGUI_USER_H
 #define IMGUI_USER_H_FILENAME "ImGuiConfig.inl"
+
+#endif // #ifndef IMGUI_DISABLE
